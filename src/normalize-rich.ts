@@ -38,8 +38,12 @@ export const toB64 = (v: unknown): string | null => {
 
 const POLL_KEYS = ['pollCreationMessage', 'pollCreationMessageV2', 'pollCreationMessageV3'] as const
 
-/** The poll creation of a content, if any. `secret` comes from `messageContextInfo` (on the content or its envelope). */
-export function pollOf(c: Obj, envelope?: unknown): PollInfo | null {
+/**
+ * The poll creation of a content, if any. `secret` comes from a `messageContextInfo` on the content
+ * or on any envelope around it in `raw` (the message info: disappearing, view-once or device-sent
+ * wrappers), else from the `messageSecret` a history sync keeps on the message info itself.
+ */
+export function pollOf(c: Obj, raw?: unknown): PollInfo | null {
   const key = POLL_KEYS.find((k) => isObj(c[k]))
   if (!key) return null
   const p = c[key] as Obj
@@ -51,13 +55,39 @@ export function pollOf(c: Obj, envelope?: unknown): PollInfo | null {
   if (options.length === 0) return null
   const n = Number(p.selectableOptionsCount)
   const selectable = Number.isInteger(n) && n > 0 && n <= options.length ? n : 0
-  return { name, options, selectable, secret: secretOf(c) ?? secretOf(envelope) }
+  return { name, options, selectable, secret: secretOf(c) ?? secretAround(raw) }
+}
+
+const secret32 = (v: unknown): string | null => {
+  const s = toB64(v)
+  return s && Buffer.from(s, 'base64').length === 32 ? s : null
 }
 
 function secretOf(m: unknown): string | null {
-  if (!isObj(m) || !isObj(m.messageContextInfo)) return null
-  const s = toB64(m.messageContextInfo.messageSecret)
-  return s && Buffer.from(s, 'base64').length === 32 ? s : null
+  return isObj(m) && isObj(m.messageContextInfo) ? secret32(m.messageContextInfo.messageSecret) : null
+}
+
+/** Envelopes whose `.message` holds the content (see `unwrapContent` in normalize.ts). */
+export const ENVELOPES = [
+  'ephemeralMessage',
+  'viewOnceMessage',
+  'viewOnceMessageV2',
+  'viewOnceMessageV2Extension',
+  'documentWithCaptionMessage',
+  'deviceSentMessage'
+] as const
+
+/** The first 32-byte secret on the way from the message info down to its content. */
+function secretAround(raw: unknown): string | null {
+  if (!isObj(raw)) return null
+  let cur: unknown = raw.message
+  for (let i = 0; isObj(cur) && i < 6; i++) {
+    const s = secretOf(cur)
+    if (s) return s
+    const w = ENVELOPES.find((k) => isObj((cur as Obj)[k]))
+    cur = w ? ((cur as Obj)[w] as Obj).message : null
+  }
+  return secret32(raw.messageSecret)
 }
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)

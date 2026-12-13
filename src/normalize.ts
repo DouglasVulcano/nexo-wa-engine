@@ -1,5 +1,5 @@
 import { addressFrom, isOneToOneJid, normalizeJid } from './jid'
-import { contactsOf, locationOf, pollOf, toB64 } from './normalize-rich'
+import { contactsOf, ENVELOPES, locationOf, pollOf, toB64 } from './normalize-rich'
 import type {
   ContactCard,
   EngineMessage,
@@ -32,6 +32,8 @@ export interface RawMessage {
     remoteJidAlt?: string | null
   }
   message?: unknown
+  /** What a history sync keeps of the message's `messageContextInfo.messageSecret` (WebMessageInfo). */
+  messageSecret?: unknown
   messageTimestamp?: unknown
   status?: number | null
   pushName?: string | null
@@ -77,19 +79,11 @@ export function mapStatus(n: number | null | undefined): MessageStatus {
   }
 }
 
-const WRAPPERS = [
-  'ephemeralMessage',
-  'viewOnceMessage',
-  'viewOnceMessageV2',
-  'viewOnceMessageV2Extension',
-  'documentWithCaptionMessage'
-]
-
-/** Peels the wrapper envelopes (disappearing, view-once, captioned document). */
+/** Peels the wrapper envelopes (disappearing, view-once, captioned document, sent from another own device). */
 export function unwrapContent(content: unknown): Obj | null {
   let cur = isObj(content) ? content : null
-  for (let i = 0; cur && i < 5; i++) {
-    const w = WRAPPERS.find((k) => isObj(cur?.[k]))
+  for (let i = 0; cur && i < 6; i++) {
+    const w = ENVELOPES.find((k) => isObj(cur?.[k]))
     const inner = w ? (cur[w] as Obj).message : null
     if (!isObj(inner)) break
     cur = inner
@@ -214,7 +208,7 @@ interface Extracted {
   contacts?: ContactCard[]
 }
 
-function extract(c: Obj, envelope: unknown): Extracted | null {
+function extract(c: Obj, raw: RawMessage): Extracted | null {
   const ext = isObj(c.extendedTextMessage) ? c.extendedTextMessage : null
   const text = str(c.conversation) ?? str(ext?.text)
   if (text) return { kind: 'text', text, media: null, ref: null }
@@ -236,7 +230,7 @@ function extract(c: Obj, envelope: unknown): Extracted | null {
     return { kind: 'document', text: str(c.documentMessage.caption), media: mediaOf(c.documentMessage, true), ref: refOf('document', c.documentMessage) }
   }
   if (isObj(c.stickerMessage)) return { kind: 'sticker', text: null, media: mediaOf(c.stickerMessage, false), ref: refOf('sticker', c.stickerMessage) }
-  const poll = pollOf(c, envelope)
+  const poll = pollOf(c, raw)
   if (poll) return { kind: 'poll', text: poll.name, media: null, ref: null, poll }
   const location = locationOf(c)
   if (location) return { kind: 'location', text: location.name ?? location.address, media: null, ref: null, location }
@@ -266,7 +260,7 @@ export function normalizeMessage(raw: RawMessage, history: boolean, own?: OwnIde
     return proto.type === 0 && target ? { type: 'delete', peer, messageId: target } : null
   }
 
-  const x = extract(content, raw.message)
+  const x = extract(content, raw)
   if (!x) return null
   const fromMe = raw.key.fromMe === true
   return {

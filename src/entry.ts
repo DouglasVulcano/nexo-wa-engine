@@ -1,4 +1,5 @@
 import { APP_METHODS, ENGINE_METHODS, PROTOCOL_VERSION, type WireMessage, type WirePort } from './protocol'
+import { keepDeviceSentSecrets } from './device-sent'
 import { safeMediaSource } from './media-source'
 import { Rpc, RpcError } from './rpc'
 import { WaSession } from './session'
@@ -29,6 +30,8 @@ const FETCH_VERSION_TIMEOUT_MS = 5000
 
 async function loadLib(): Promise<WaLib> {
   const b = await import('baileys')
+  // Polls this account creates on another device keep their secret (see device-sent.ts).
+  keepDeviceSentSecrets(b.proto.Message as unknown as Parameters<typeof keepDeviceSentSecrets>[0])
   // Narrowing cast: Baileys' socket type is far larger than the slice the session uses.
   const adapt = (sock: unknown): WaSocket => {
     const s = sock as WaSocket & { signalRepository?: { lidMapping?: { getLIDForPN(pn: string): Promise<string | null> } } }
