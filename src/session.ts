@@ -28,7 +28,7 @@ export class WaSession {
   private pairingPhone: string | undefined
   private codeRequested = false
   private version: [number, number, number] | null | undefined
-  private readonly calls: SessionCalls
+  readonly calls: SessionCalls
   private badSessionStreak = 0
   private readonly now: () => number
   private readonly schedule: (fn: () => void, ms: number) => unknown
@@ -45,7 +45,10 @@ export class WaSession {
       jidOf: (to) => this.jidOf(to),
       wait: (ms) => this.wait(ms),
       now: () => this.now(),
-      downloadMedia: (ref, max) => deps.lib.downloadMedia(ref, max)
+      downloadMedia: (ref, max) => deps.lib.downloadMedia(ref, max),
+      own: () => this.own(this.sock),
+      decryptVote: (vote, ctx) => deps.lib.decryptPollVote(vote, ctx),
+      emit: (e) => deps.emit(e)
     })
   }
 
@@ -123,15 +126,14 @@ export class WaSession {
         (e) => {
           if (gen === this.gen) this.deps.emit(e)
         },
-        {
-          own: () => ({ jid: normalizeJid(sock.user?.id), lid: normalizeJid(sock.user?.lid) }),
-          seen: (id, jid) => this.calls.noteChat(id, jid)
-        }
+        { own: () => this.own(sock), seen: (id, jid) => this.calls.noteChat(id, jid), polls: this.calls.polls, now: () => this.now() }
       )
     } catch (e) {
       this.fail('network', String((e as Error).message ?? e))
     }
   }
+
+  private readonly own = (sock: WaSocket | null): { jid: string | null; lid: string | null } => ({ jid: normalizeJid(sock?.user?.id), lid: normalizeJid(sock?.user?.lid) })
 
   private fail(code: EngineErrorCode, message: string): void {
     this.stopped = true

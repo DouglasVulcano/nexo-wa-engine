@@ -1,3 +1,4 @@
+import type { DecryptVote } from './polls'
 import type { MediaRef } from './protocol'
 
 /**
@@ -51,7 +52,7 @@ export interface WaSocket {
     jid: string,
     content: Record<string, unknown>,
     options?: { messageId?: string; quoted?: unknown }
-  ): Promise<{ key?: MessageKey; messageTimestamp?: unknown } | undefined>
+  ): Promise<{ key?: MessageKey; messageTimestamp?: unknown; message?: unknown } | undefined>
   sendPresenceUpdate(type: string, toJid?: string): Promise<void>
   presenceSubscribe(jid: string): Promise<void>
   readMessages(keys: MessageKey[]): Promise<void>
@@ -67,6 +68,8 @@ export interface WaLib {
   /** Downloads and decrypts a received media, stopping at `maxBytes` (throws `too-large`). */
   downloadMedia(ref: MediaRef, maxBytes: number): Promise<Uint8Array>
   makeSocket(config: SocketConfig): WaSocket
+  /** Baileys' `decryptPollVote`: the selected option hashes of one vote; throws on a wrong key or address. */
+  decryptPollVote: DecryptVote
   initCreds(): AuthState['creds']
   cacheKeys(keys: KeyStore, logger: SilentLogger): KeyStore
   /** JSON (de)serialization that survives Buffers. */

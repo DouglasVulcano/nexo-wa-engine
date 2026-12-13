@@ -39,6 +39,10 @@ async function loadLib(): Promise<WaLib> {
     engineVersion: __ENGINE_VERSION__,
     makeSocket: (config: SocketConfig) =>
       adapt(b.makeWASocket(config as unknown as Parameters<typeof b.makeWASocket>[0])),
+    decryptPollVote: (vote, ctx) => {
+      const msg = b.decryptPollVote(vote, ctx)
+      return (msg.selectedOptions ?? []).map((o) => new Uint8Array(o))
+    },
     initCreds: () => b.initAuthCreds() as unknown as ReturnType<WaLib['initCreds']>,
     cacheKeys: (keys: KeyStore, logger: SilentLogger) =>
       b.makeCacheableSignalKeyStore(keys as never, logger as never) as unknown as KeyStore,
@@ -115,6 +119,17 @@ async function main(): Promise<void> {
         return null
       case 'lookup':
         return session.lookup(args as Parameters<WaSession['lookup']>[0])
+      case 'sendPoll':
+        return session.calls.sendPoll(args as Parameters<WaSession['calls']['sendPoll']>[0])
+      case 'sendLocation':
+        return session.calls.sendLocation(args as Parameters<WaSession['calls']['sendLocation']>[0])
+      case 'sendContact':
+        return session.calls.sendContact(args as Parameters<WaSession['calls']['sendContact']>[0])
+      case 'react':
+        await session.calls.react(args as Parameters<WaSession['calls']['react']>[0])
+        return null
+      case 'pollSecrets':
+        return session.calls.pollSecrets(args as Parameters<WaSession['calls']['pollSecrets']>[0])
       default:
         return session.profilePic(args as Parameters<WaSession['profilePic']>[0])
     }

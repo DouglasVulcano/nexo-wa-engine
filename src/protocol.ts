@@ -1,5 +1,5 @@
 /**
- * Nexo <-> engine message protocol, version 1. The ONLY contract between the app
+ * Nexo <-> engine message protocol, version 2. The ONLY contract between the app
  * and this component: the app forks the bundle as a utility process and talks to
  * it over a message port. Documented in ../PROTOCOL.md. This file is the engine's
  * own copy; the app keeps another (src/main/services/contacts/wa-protocol.ts) and a
@@ -13,9 +13,20 @@
  * other's license.
  */
 
-export const PROTOCOL_VERSION = 1
+export const PROTOCOL_VERSION = 2
 
-export type MessageKind = 'text' | 'image' | 'document' | 'audio' | 'voice' | 'video' | 'sticker' | 'other'
+export type MessageKind =
+  | 'text'
+  | 'image'
+  | 'document'
+  | 'audio'
+  | 'voice'
+  | 'video'
+  | 'sticker'
+  | 'poll'
+  | 'location'
+  | 'contact'
+  | 'other'
 export type MessageStatus = 'pending' | 'sent' | 'delivered' | 'read' | 'played' | 'failed'
 export type Presence = 'available' | 'unavailable' | 'composing' | 'recording' | 'paused'
 
@@ -55,6 +66,43 @@ export interface Quoted {
   preview: string
 }
 
+/**
+ * A poll, sent or received. `secret` (base64 of its 32-byte messageSecret) is what decrypts the
+ * votes: the app stores it with the message and hands it back with `pollSecrets` after an engine
+ * restart, because the engine keeps polls in memory only.
+ */
+export interface PollInfo {
+  name: string
+  options: string[]
+  /** How many options one voter may pick; 0 = any number. */
+  selectable: number
+  /** null when WhatsApp did not deliver it: the votes of this poll cannot be read. */
+  secret: string | null
+}
+
+export interface LocationInfo {
+  lat: number
+  lng: number
+  name: string | null
+  address: string | null
+}
+
+/** A shared contact card: the name and the phones parsed from its vCard (the raw vCard never leaves). */
+export interface ContactCard {
+  name: string | null
+  phones: string[]
+}
+
+/** A poll the app persisted, handed back so votes keep decrypting after an engine restart. */
+export interface StoredPoll {
+  id: string
+  peer: PeerAddress
+  /** This account created the poll. */
+  fromMe: boolean
+  options: string[]
+  secret: string
+}
+
 export interface EngineMessage {
   id: string
   peer: PeerAddress
@@ -70,6 +118,12 @@ export interface EngineMessage {
   pushName: string | null
   /** History sync or offline delivery: no unread bump, no notification. */
   history: boolean
+  /** Set for kind `poll`. */
+  poll?: PollInfo | null
+  /** Set for kind `location`. */
+  location?: LocationInfo | null
+  /** Set for kind `contact` (one or more cards). */
+  contacts?: ContactCard[] | null
 }
 
 export type ConnectionStatus =
@@ -108,6 +162,10 @@ export type EngineEvent =
   /** `fromBook`: the name is the one saved in the phone's address book (not the person's own push name). */
   | { type: 'contact-update'; peer: PeerAddress; name: string | null; fromBook: boolean }
   | { type: 'sync'; progress: number | null }
+  /** `messageId` is the message reacted to (`fromMe`: ours); an empty `emoji` removes the reaction. */
+  | { type: 'reaction'; peer: PeerAddress; messageId: string; fromMe: boolean; emoji: string; by: 'me' | 'peer'; ts: number }
+  /** A voter's current choice on poll `pollId` (option names; empty = vote withdrawn). Replaces that voter's previous vote. */
+  | { type: 'poll-vote'; peer: PeerAddress; pollId: string; voter: 'me' | 'peer'; options: string[]; ts: number }
 
 export interface SendTextOptions {
   messageId: string
@@ -116,7 +174,7 @@ export interface SendTextOptions {
   composingMs?: number
 }
 
-export type OutgoingKind = 'image' | 'document' | 'audio' | 'voice'
+export type OutgoingKind = 'image' | 'video' | 'document' | 'audio' | 'voice'
 
 /** Calls the app makes into the engine. */
 export interface EngineCalls {
@@ -135,13 +193,29 @@ export interface EngineCalls {
       mime: string
       fileName: string | null
       caption: string | null
-      /** Small JPEG for the preview of an image (the engine has no image library). */
+      /** Small JPEG for the preview of an image or a video (the engine has no image or video library). */
       thumbnail: Uint8Array | null
       messageId: string
       composingMs?: number
+      quoted?: Quoted
     }
     ret: { id: string; ts: number }
   }
+  /** 2 to 12 distinct options; `selectable` 0 = any number, else 1..options. `secret` must be stored by the app (see `PollInfo`). */
+  sendPoll: {
+    args: { to: PeerAddress; name: string; options: string[]; selectable: number; messageId: string }
+    ret: { id: string; ts: number; secret: string }
+  }
+  sendLocation: {
+    args: { to: PeerAddress; lat: number; lng: number; name?: string; address?: string; messageId: string }
+    ret: { id: string; ts: number }
+  }
+  /** `vcard` is built by the app (at most 8 KB). */
+  sendContact: { args: { to: PeerAddress; displayName: string; vcard: string; messageId: string }; ret: { id: string; ts: number } }
+  /** React to message `messageId` (`fromMe`: ours); an empty `emoji` removes the reaction. */
+  react: { args: { to: PeerAddress; messageId: string; fromMe: boolean; emoji: string }; ret: null }
+  /** Polls the app kept, so their votes decrypt after a restart. Works before `start`; `accepted` counts the valid ones. */
+  pollSecrets: { args: { polls: StoredPoll[] }; ret: { accepted: number } }
   /** Downloads a received media; fails with `too-large` past `maxBytes` and `expired` when WhatsApp no longer has it. */
   downloadMedia: { args: { ref: MediaRef; maxBytes: number }; ret: { data: Uint8Array } }
   /** Appear online (`available`) or not: needed to receive presence, but it mutes the notifications of the phone. */
@@ -163,6 +237,11 @@ export const ENGINE_METHODS = [
   'subscribe',
   'online',
   'sendMedia',
+  'sendPoll',
+  'sendLocation',
+  'sendContact',
+  'react',
+  'pollSecrets',
   'downloadMedia',
   'pairingCode',
   'markRead',

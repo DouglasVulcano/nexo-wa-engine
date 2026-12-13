@@ -1,5 +1,7 @@
 import { addressFrom, isLidJid, isOneToOneJid, normalizeJid } from './jid'
 import { mapPresence, mapStatus, normalizeMessage, peerOfKey, toMillis, type OwnIdentity, type RawMessage } from './normalize'
+import { historyVotes, normalizeReaction, voteOf } from './normalize-events'
+import type { PollStore } from './polls'
 import type { EngineEvent, MessageStatus } from './protocol'
 import type { WaSocket } from './lib-types'
 
@@ -24,19 +26,34 @@ export interface EventHooks {
   own(): OwnIdentity
   /** The chat JID a message id travelled on, to answer on the same address (read receipts, revoke). */
   seen(messageId: string, chatJid: string): void
+  /** Polls and their votes (protocol 2). */
+  polls: PollStore
+  now(): number
 }
 
 function emitMessages(emit: (e: EngineEvent) => void, raws: Obj[], history: boolean, hooks: EventHooks): void {
   for (const raw of raws) {
     const key = isObj(raw.key) ? (raw.key as RawKey) : null
     if (key?.id && key.remoteJid) hooks.seen(key.id, key.remoteJid)
+    const vote = voteOf(raw as unknown as RawMessage)
+    if (vote) {
+      const e = hooks.polls.vote(vote)
+      if (e) emit(e)
+      continue
+    }
     const n = normalizeMessage(raw as unknown as RawMessage, history, hooks.own())
     if (!n) continue
     if (n.type === 'delete') emit({ type: 'delete', peer: n.peer, messageId: n.messageId })
     else {
-      emit({ type: 'message', message: n.message })
-      const { jid, lid } = n.message.peer
+      const m = n.message
+      emit({ type: 'message', message: m })
+      const { jid, lid } = m.peer
       if (jid && lid) emit({ type: 'identity', jid, lid })
+      if (m.poll?.secret) {
+        const unblocked = hooks.polls.add(m.id, { peer: m.peer, fromMe: m.fromMe, options: m.poll.options, secret: m.poll.secret })
+        for (const e of unblocked || []) emit(e)
+      }
+      if (m.poll) for (const e of historyVotes(raw, m.id, m.poll.options, m.peer)) emit(e)
     }
   }
 }
@@ -60,6 +77,13 @@ export function wireDataEvents(sock: WaSocket, emit: (e: EngineEvent) => void, h
     // Baileys 7 often never sends `isLatest`; a chunk at 100% is the end of the sync too.
     const done = data.isLatest === true || (progress !== null && progress >= 100)
     emit({ type: 'sync', progress: done ? null : progress })
+  })
+
+  sock.ev.on('messages.reaction', (data) => {
+    for (const item of list(data)) {
+      const e = normalizeReaction(item, hooks.now())
+      if (e) emit(e)
+    }
   })
 
   sock.ev.on('messages.update', (data) => {

@@ -1,5 +1,18 @@
 import { addressFrom, isOneToOneJid, normalizeJid } from './jid'
-import type { EngineMessage, MediaInfo, MediaRef, MessageKind, MessageStatus, PeerAddress, Presence, Quoted } from './protocol'
+import { contactsOf, locationOf, pollOf, toB64 } from './normalize-rich'
+import type {
+  ContactCard,
+  EngineMessage,
+  LocationInfo,
+  MediaInfo,
+  MediaRef,
+  MessageKind,
+  MessageStatus,
+  PeerAddress,
+  Presence,
+  PollInfo,
+  Quoted
+} from './protocol'
 
 /**
  * Baileys message -> normalized `EngineMessage`. Works on structural shapes (not
@@ -114,6 +127,11 @@ export function previewOf(content: unknown): string {
     const m = c[key]
     if (isObj(m)) return str(m.caption)?.slice(0, 200) ?? label
   }
+  const poll = pollOf(c)
+  if (poll) return `[enquete] ${poll.name}`.slice(0, 200)
+  if (locationOf(c)) return '[localização]'
+  const cards = contactsOf(c)
+  if (cards) return `[contato] ${cards[0].name ?? ''}`.trim().slice(0, 200)
   return ''
 }
 
@@ -128,11 +146,7 @@ function mediaOf(m: Obj, withName: boolean): MediaInfo {
   }
 }
 
-const b64 = (v: unknown): string | null => {
-  if (typeof v === 'string') return v || null
-  if (v instanceof Uint8Array) return v.length ? Buffer.from(v).toString('base64') : null
-  return null
-}
+const b64 = toB64
 
 function refOf(type: MediaRef['type'], m: Obj): MediaRef | null {
   const mediaKey = b64(m.mediaKey)
@@ -153,7 +167,18 @@ function refOf(type: MediaRef['type'], m: Obj): MediaRef | null {
 }
 
 function contextOf(c: Obj): Obj | null {
-  for (const k of ['extendedTextMessage', 'imageMessage', 'videoMessage', 'audioMessage', 'documentMessage']) {
+  for (const k of [
+    'extendedTextMessage',
+    'imageMessage',
+    'videoMessage',
+    'audioMessage',
+    'documentMessage',
+    'locationMessage',
+    'contactMessage',
+    'pollCreationMessage',
+    'pollCreationMessageV2',
+    'pollCreationMessageV3'
+  ]) {
     const m = c[k]
     if (isObj(m) && isObj(m.contextInfo)) return m.contextInfo
   }
@@ -184,9 +209,12 @@ interface Extracted {
   text: string | null
   media: MediaInfo | null
   ref: MediaRef | null
+  poll?: PollInfo
+  location?: LocationInfo
+  contacts?: ContactCard[]
 }
 
-function extract(c: Obj): Extracted | null {
+function extract(c: Obj, envelope: unknown): Extracted | null {
   const ext = isObj(c.extendedTextMessage) ? c.extendedTextMessage : null
   const text = str(c.conversation) ?? str(ext?.text)
   if (text) return { kind: 'text', text, media: null, ref: null }
@@ -208,6 +236,12 @@ function extract(c: Obj): Extracted | null {
     return { kind: 'document', text: str(c.documentMessage.caption), media: mediaOf(c.documentMessage, true), ref: refOf('document', c.documentMessage) }
   }
   if (isObj(c.stickerMessage)) return { kind: 'sticker', text: null, media: mediaOf(c.stickerMessage, false), ref: refOf('sticker', c.stickerMessage) }
+  const poll = pollOf(c, envelope)
+  if (poll) return { kind: 'poll', text: poll.name, media: null, ref: null, poll }
+  const location = locationOf(c)
+  if (location) return { kind: 'location', text: location.name ?? location.address, media: null, ref: null, location }
+  const contacts = contactsOf(c)
+  if (contacts) return { kind: 'contact', text: contacts[0].name, media: null, ref: null, contacts }
   const keys = Object.keys(c).filter((k) => !SKIPPED.has(k))
   return keys.length > 0 ? { kind: 'other', text: null, media: null, ref: null } : null
 }
@@ -232,7 +266,7 @@ export function normalizeMessage(raw: RawMessage, history: boolean, own?: OwnIde
     return proto.type === 0 && target ? { type: 'delete', peer, messageId: target } : null
   }
 
-  const x = extract(content)
+  const x = extract(content, raw.message)
   if (!x) return null
   const fromMe = raw.key.fromMe === true
   return {
@@ -249,7 +283,10 @@ export function normalizeMessage(raw: RawMessage, history: boolean, own?: OwnIde
       quoted: quotedOf(content, own, fromMe),
       status: fromMe ? mapStatus(raw.status) : 'delivered',
       pushName: fromMe ? null : str(raw.pushName),
-      history
+      history,
+      ...(x.poll ? { poll: x.poll } : {}),
+      ...(x.location ? { location: x.location } : {}),
+      ...(x.contacts ? { contacts: x.contacts } : {})
     }
   }
 }
