@@ -144,6 +144,28 @@ export type EngineErrorCode =
   | 'process-crash'
   | 'unknown'
 
+/**
+ * Why a connection closed, for the app's connection log (D-104). Numbers and protocol tag names
+ * only: never a jid, id, phone, name, text, key, payload or raw error message. Optional in
+ * protocol 2: an app that does not know it ignores it.
+ */
+export interface CloseInfo {
+  /** ISO time of the close. */
+  at: string
+  /** How long the connection had been open, in ms; null when it never opened. */
+  openMs: number | null
+  /** The library's close code (`lastDisconnect.error.output.statusCode`); 0 when it gave none. */
+  code: number
+  /** What the engine did about it: reconnect, reopen, logged-out, restricted, replaced, qr-timeout. */
+  action: string
+  /** For a `stream:error`: the tag of its first child and its `code` attribute. */
+  streamError?: { tag: string | null; code: string | null } | null
+  /** `status` stanzas acknowledged since the connection opened. */
+  statusAcks?: number
+  /** `offline_batch` requests sent since the connection opened. */
+  offlineBatches?: number
+}
+
 export type EngineEvent =
   | {
       type: 'connection'
@@ -152,6 +174,8 @@ export type EngineEvent =
       ownName?: string | null
       attempt?: number
       error?: { code: EngineErrorCode; message: string } | null
+      /** Set on the event that follows a close of the connection (see `CloseInfo`). */
+      close?: CloseInfo
     }
   | { type: 'qr'; qr: string | null; pairingCode: string | null; expiresAt: number; attempt: number }
   | { type: 'message'; message: EngineMessage }

@@ -45,8 +45,18 @@ export interface MessageKey {
   fromMe?: boolean | null
 }
 
+/** One stanza of the WhatsApp stream (Baileys' `BinaryNode`). */
+export interface WaNode {
+  tag: string
+  attrs: Record<string, string>
+  content?: unknown
+}
+
 export interface WaSocket {
   ev: { on(event: string, cb: (data: unknown) => void): void }
+  /** The raw stream: `frame` for everything received, `CB:<tag>` and `CB:<tag>,,<child>` per stanza, `close`. */
+  ws: { on(event: string, cb: (data: unknown) => void): void }
+  sendNode(node: WaNode): Promise<void>
   user?: { id: string; name?: string; lid?: string }
   sendMessage(
     jid: string,

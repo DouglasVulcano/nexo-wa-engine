@@ -1,6 +1,6 @@
 {
   "name": "nexo-wa-baileys-engine",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "WhatsApp engine for Nexo: Baileys behind a versioned message protocol, run as an Electron utility process.",
   "private": true,
   "type": "module",

@@ -6,6 +6,8 @@ Copyright (C) 2026 Douglas Vulcano.
 
 **License: GPL-3.0-only.** The bundle includes `libsignal` (GPL-3.0). Nexo itself is proprietary and does not contain this code: the app downloads the release asset of this repository on first use and starts it as a separate process. The full license text is in [LICENSE](LICENSE); third-party notices (every bundled dependency and its license text) are in `THIRD_PARTY_LICENSES.txt` inside each release.
 
+Baileys 7.0.0-rc14 leaves two things undone that make the server hold every later message until the connection is remade, so since 1.1.2 the engine does them itself (`stream-flow.ts`): it acks the contacts' stories that arrive as a top-level `<status>` stanza (dropped unread: no read receipt, nothing sent to the app; upstream [PR #2958](https://github.com/WhiskeySockets/Baileys/pull/2958)), and it asks for the offline batches after the first one until the server's end marker ([PR #3014](https://github.com/WhiskeySockets/Baileys/pull/3014)). Both go away with a library version that carries the fixes.
+
 This is an unofficial client of the WhatsApp Web protocol. It can break when WhatsApp changes the protocol and the linked number can be restricted; use is meant for 1:1 conversations with people who already talk to you. Using an unofficial client may violate the WhatsApp Terms of Service. This project is not affiliated with, sponsored or endorsed by WhatsApp or Meta; WhatsApp is a trademark of Meta Platforms, Inc.
 
 ## Build
@@ -54,7 +56,7 @@ Video is sent with the app's thumbnail (never generated here: with none Baileys 
 
 Calls the engine makes (`AppCalls`), to persist the Signal session that the app encrypts and stores: `auth:get({scope, names})`, `auth:set({entries})`, `auth:clear`, `auth:paired({paired})`. Values are opaque strings.
 
-Events (`EngineEvent`): `connection` (status `starting | qr | connecting | connected | reconnecting | closed | logged-out | error`, own number, attempt, error), `qr` (raw QR string or pairing code, expiry), `message`, `status` (ticks), `delete`, `presence`, `identity` (PN to LID), `contact-update`, `sync`, and since protocol 2:
+Events (`EngineEvent`): `connection` (status `starting | qr | connecting | connected | reconnecting | closed | logged-out | error`, own number, attempt, error; since 1.1.2 an optional `close` on the event that follows a close: time, ms open, close code, the action taken, for a `stream:error` the tag of its first child and its `code` attribute, and the counts of `status` acks and `offline_batch` requests, never a jid, id, text or error message), `qr` (raw QR string or pairing code, expiry), `message`, `status` (ticks), `delete`, `presence`, `identity` (PN to LID), `contact-update`, `sync`, and since protocol 2:
 
 - `reaction { peer, messageId, fromMe, emoji, by: 'me' | 'peer', ts }`: `messageId` is the message reacted to (`fromMe`: ours); an empty `emoji` removes the reaction.
 - `poll-vote { peer, pollId, voter: 'me' | 'peer', options: string[], ts }`: the voter's current choice (replaces the previous one; empty = withdrawn). Also emitted for the votes a history sync carries on a poll.

@@ -1,11 +1,13 @@
 import { loadAuth, type AuthProxy } from './auth-proxy'
 import { deliveryJid, normalizeJid, phoneFromJid } from './jid'
-import type { AppCalls, EngineCalls, EngineErrorCode } from './protocol'
+import type { AppCalls, CloseInfo, EngineCalls, EngineErrorCode } from './protocol'
 import { RpcError } from './rpc'
 import { wireDataEvents } from './session-events'
 import { SessionCalls } from './session-calls'
 import { decideClose } from './close-policy'
+import { closeCause, closeRecord, newStreamStats, watchStreamErrors, type StreamStats } from './close-record'
 import { socketConfig } from './socket-config'
+import { keepStreamFlowing } from './stream-flow'
 import type { WaSocket } from './lib-types'
 import type { SessionDeps } from './session-deps'
 
@@ -30,6 +32,8 @@ export class WaSession {
   private version: [number, number, number] | null | undefined
   readonly calls: SessionCalls
   private badSessionStreak = 0
+  /** Of the current socket: what its close record reports. */
+  private stats: StreamStats = newStreamStats()
   private readonly now: () => number
   private readonly schedule: (fn: () => void, ms: number) => unknown
   private readonly wait: (ms: number) => Promise<void>
@@ -87,16 +91,9 @@ export class WaSession {
   }
 
   private teardown(): void {
-    this.gen++
     this.open = false
     this.calls.resetOnline()
-    const sock = this.sock
-    this.sock = null
-    try {
-      sock?.end(undefined)
-    } catch {
-      /* already closed */
-    }
+    this.teardownKeepState()
   }
 
   private async wipe(): Promise<void> {
@@ -121,6 +118,9 @@ export class WaSession {
       sock.ev.on('connection.update', (u) => {
         if (gen === this.gen && isObj(u)) void this.onConnection(sock, u)
       })
+      const stats = (this.stats = newStreamStats())
+      watchStreamErrors(sock, stats)
+      keepStreamFlowing(sock, { current: () => gen === this.gen, schedule: this.schedule, stats })
       wireDataEvents(
         sock,
         (e) => {
@@ -135,10 +135,10 @@ export class WaSession {
 
   private readonly own = (sock: WaSocket | null): { jid: string | null; lid: string | null } => ({ jid: normalizeJid(sock?.user?.id), lid: normalizeJid(sock?.user?.lid) })
 
-  private fail(code: EngineErrorCode, message: string): void {
+  private fail(code: EngineErrorCode, message: string, close?: CloseInfo): void {
     this.stopped = true
     this.teardown()
-    this.deps.emit({ type: 'connection', status: 'error', error: { code, message } })
+    this.deps.emit({ type: 'connection', status: 'error', error: { code, message }, ...(close ? { close } : {}) })
   }
 
   private async onConnection(sock: WaSocket, u: Obj): Promise<void> {
@@ -149,6 +149,7 @@ export class WaSession {
     }
     if (u.connection === 'open') {
       this.open = true
+      this.stats.openedAt = this.now()
       this.attempt = 0
       this.badSessionStreak = 0
       this.qrAttempt = 0
@@ -187,36 +188,33 @@ export class WaSession {
   private async onClose(last: unknown): Promise<void> {
     this.open = false
     if (this.stopped) return
-    const err = isObj(last) && isObj(last.error) ? last.error : null
-    const output = err && isObj(err.output) ? err.output : null
-    const code = output && typeof output.statusCode === 'number' ? output.statusCode : 0
-    const message = err && typeof err.message === 'string' ? err.message : ''
+    const { code, message } = closeCause(last)
     const registered = this.auth?.state.creds.registered === true
 
     if (code === 500) this.badSessionStreak++
     const action = decideClose({ code, message, registered, badSessionStreak: this.badSessionStreak })
+    const close = closeRecord(this.stats, { code, action, now: this.now() })
     if (action === 'logged-out') {
       this.stopped = true
       this.teardown()
       await this.deps.rpc.call<AppCalls, 'auth:paired'>('auth:paired', { paired: false })
       await this.wipe()
-      this.deps.emit({
-        type: 'connection',
-        status: 'logged-out',
-        error: { code: 'logged-out', message: 'O aparelho foi desconectado no celular.' }
-      })
-    } else if (action === 'reopen') await this.openSocket()
-    else if (action === 'restricted') this.fail('account-restricted', 'O WhatsApp restringiu esta conta temporariamente.')
-    else if (action === 'replaced') this.fail('unknown', 'A sessão foi aberta em outro lugar e esta foi encerrada.')
-    else if (action === 'qr-timeout') this.fail('qr-timeout', 'O QR code expirou. Gere outro para tentar de novo.')
-    else this.reconnect()
+      const error = { code: 'logged-out' as const, message: 'O aparelho foi desconectado no celular.' }
+      this.deps.emit({ type: 'connection', status: 'logged-out', error, close })
+    } else if (action === 'reopen') {
+      this.deps.emit({ type: 'connection', status: 'connecting', close })
+      await this.openSocket()
+    } else if (action === 'restricted') this.fail('account-restricted', 'O WhatsApp restringiu esta conta temporariamente.', close)
+    else if (action === 'replaced') this.fail('unknown', 'A sessão foi aberta em outro lugar e esta foi encerrada.', close)
+    else if (action === 'qr-timeout') this.fail('qr-timeout', 'O QR code expirou. Gere outro para tentar de novo.', close)
+    else this.reconnect(close)
   }
 
-  private reconnect(): void {
+  private reconnect(close: CloseInfo): void {
     this.attempt++
     const base = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** (this.attempt - 1))
     const delay = Math.round(base * (0.75 + this.random() * 0.5))
-    this.deps.emit({ type: 'connection', status: 'reconnecting', attempt: this.attempt })
+    this.deps.emit({ type: 'connection', status: 'reconnecting', attempt: this.attempt, close })
     this.teardownKeepState()
     this.schedule(() => {
       if (!this.stopped) void this.openSocket()
